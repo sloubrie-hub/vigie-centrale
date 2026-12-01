@@ -64,7 +64,22 @@ export async function finishCollectionRun(input: {
 export async function archiveItems(items: WatchItem[]) {
   const sql = requireDatabase();
   return archiveItemsWithStore(items, async (rows) => {
-    await sql.transaction(rows.map((row) => sql`WITH target AS (
+    // Distinct France Travail identifiers may share a partner URL.
+    const jobs = rows.filter(row => row.theme === "Emploi" && row.source_id.startsWith("ft-"));
+    const otherRows = rows.filter(row => row.theme !== "Emploi" || !row.source_id.startsWith("ft-"));
+    const writes = [];
+    for (let start = 0; start < jobs.length; start += 250) {
+      writes.push(sql`INSERT INTO watch_archive
+        (source_id, theme, published_at, title, summary, source, url, priority, tags)
+        SELECT source_id, theme, published_at, title, summary, source, url, priority, tags::jsonb
+        FROM jsonb_to_recordset(${JSON.stringify(jobs.slice(start, start + 250))}::jsonb)
+          AS j(source_id text, theme text, published_at timestamptz, title text, summary text,
+               source text, url text, priority text, tags text)
+        ON CONFLICT (source_id) DO UPDATE SET published_at = EXCLUDED.published_at,
+          title = EXCLUDED.title, summary = EXCLUDED.summary, url = EXCLUDED.url,
+          priority = EXCLUDED.priority, tags = EXCLUDED.tags, last_seen_at = NOW()`);
+    }
+    writes.push(...otherRows.map((row) => sql`WITH target AS (
         SELECT source_id FROM watch_archive
         WHERE source_id = ${row.source_id} OR (source = ${row.source} AND (
           url = ${row.url} OR (CAST(${row.youtube_video_id} AS text) IS NOT NULL AND (
@@ -91,6 +106,7 @@ export async function archiveItems(items: WatchItem[]) {
       ON CONFLICT (source_id) DO UPDATE SET title = EXCLUDED.title,
         summary = EXCLUDED.summary, url = EXCLUDED.url, priority = EXCLUDED.priority,
         tags = EXCLUDED.tags, last_seen_at = NOW()`));
+    await sql.transaction(writes);
   });
 }
 

@@ -31,13 +31,15 @@ export type JobOfferUpsert = (
   input: UpsertJobOfferFromSourceInput,
 ) => Promise<JobOfferWithSourceRecord>;
 
-const RELEVANT_JOB_PATTERN = /insertion|conseiller.*emploi|accompagnement.*professionnel|référent.*insertion|chargé.*insertion|mission locale|formateur.*insertion|éducateur.*spécialisé|orientation professionnelle/i;
 const SENSITIVE_RAW_KEY = /^(?:access_?token|authorization|client_?id|client_?secret|headers?|oauth)$/i;
+export const FRANCE_TRAVAIL_PAGE_SIZE = 150;
+// France Travail accepts offsets through 3000, including the final 3000-3149 range.
+const LAST_SEARCH_OFFSET = 3000;
 
 export function createFranceTravailSearches(): URLSearchParams[] {
   return [
-    new URLSearchParams({ departement: "47", range: "0-149", sort: "1" }),
-    new URLSearchParams({ commune: "47277", distance: "30", range: "0-149", sort: "1" }),
+    new URLSearchParams({ departement: "47", sort: "1" }),
+    new URLSearchParams({ commune: "47277", distance: "30", sort: "1" }),
   ];
 }
 
@@ -46,18 +48,94 @@ export function franceTravailOfferUrl(offer: FranceTravailOffer): string {
     || `https://candidat.francetravail.fr/offres/recherche/detail/${offer.id}`;
 }
 
-export function selectRelevantFranceTravailOffers(
-  offers: FranceTravailOffer[],
-): FranceTravailOffer[] {
-  return offers.filter((offer) => RELEVANT_JOB_PATTERN.test(offer.intitule)).slice(0, 20);
-}
-
 export function deduplicateFranceTravailOffers(
   payloads: Array<{ resultats: FranceTravailOffer[] }>,
 ): FranceTravailOffer[] {
   return [...new Map(
     payloads.flatMap((data) => data.resultats).map((offer) => [offer.id, offer]),
   ).values()];
+}
+
+class MarketChanged extends Error {}
+
+type SearchPage = { resultats?: unknown; contentRange?: string | null; status?: number };
+type FranceTravailPageFetcher = (params: URLSearchParams) => Promise<SearchPage | null>;
+
+const apiDate = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000Z", "Z");
+
+export async function collectFranceTravailSearch(
+  search: URLSearchParams,
+  fetchPage: FranceTravailPageFetcher,
+  { pageSize = FRANCE_TRAVAIL_PAGE_SIZE } = {},
+): Promise<FranceTravailOffer[]> {
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > FRANCE_TRAVAIL_PAGE_SIZE) {
+    throw new Error("Pagination France Travail : taille de page invalide");
+  }
+
+  async function readWindow(params: URLSearchParams, from: number, until: number): Promise<FranceTravailOffer[]> {
+    const offers = new Map<string, FranceTravailOffer>();
+    let expected: number | null = null;
+    let pivot: number | null = null;
+
+    for (let start = 0; start <= LAST_SEARCH_OFFSET; start += pageSize) {
+      const range = `${start}-${start + pageSize - 1}`;
+      const request = new URLSearchParams(params);
+      request.set("range", range);
+      const page = await fetchPage(request);
+      const rows = page === null ? [] : page.resultats;
+      if (!Array.isArray(rows)) throw new Error(`Pagination France Travail : réponse invalide pour ${range}`);
+      if (rows.length > pageSize) throw new Error(`Pagination France Travail : ${rows.length} résultats pour une plage de ${pageSize}`);
+      const header = page?.contentRange?.trim();
+      if (header && !(rows.length === 0 && /^(?:[\w-]+\s+)?\*\/0$/i.test(header))) {
+        const match = /^(?:[\w-]+\s+)?(\d+)-(\d+)\/(\d+|\*)$/i.exec(header);
+        if (!match || Number(match[1]) !== start || Number(match[2]) !== start + rows.length - 1) {
+          throw new Error(`Pagination France Travail : plage incohérente pour ${range}`);
+        }
+        if (match[3] !== "*") {
+          const total = Number(match[3]);
+          if (total < start + rows.length || (expected !== null && expected !== total)) throw new MarketChanged("Le total France Travail a changé pendant la collecte");
+          expected = total;
+        }
+      } else if (page?.status === 206) {
+        throw new Error(`Pagination France Travail : Content-Range absent pour ${range}`);
+      }
+      const previousSize = offers.size;
+      for (const offer of rows) {
+        if (typeof offer?.id !== "string" || !offer.id.trim() || typeof offer.intitule !== "string" || !offer.intitule.trim()) {
+          throw new Error(`Pagination France Travail : offre invalide pour ${range}`);
+        }
+        offers.set(offer.id, offer);
+      }
+      if (start === 0 && rows.length) pivot = Math.floor(Date.parse(rows[rows.length - 1].dateCreation) / 1000);
+      if (expected !== null && expected > LAST_SEARCH_OFFSET + pageSize) break;
+      if (rows.length < pageSize || (expected !== null && start + rows.length === expected)) {
+        if (expected !== null && offers.size !== expected) throw new MarketChanged("Le nombre d’identifiants France Travail diffère du total annoncé");
+        return [...offers.values()];
+      }
+      if (offers.size === previousSize) throw new Error("Pagination France Travail : page répétée");
+    }
+
+    // Overlap at the shared second so fractional creation timestamps cannot fall between windows.
+    if (until - from < 2) throw new Error("France Travail : fenêtre d’une seconde saturée, collecte incomplète");
+    const middle = pivot !== null && pivot > from && pivot < until ? pivot : Math.floor((from + until) / 2);
+    const newer = new URLSearchParams(params);
+    newer.set("minCreationDate", apiDate(middle));
+    const older = new URLSearchParams(params);
+    older.set("maxCreationDate", apiDate(middle));
+    const result = deduplicateFranceTravailOffers([
+      { resultats: await readWindow(newer, middle, until) },
+      { resultats: await readWindow(older, from, middle) },
+    ]);
+    if (expected !== null && result.length !== expected) throw new MarketChanged("France Travail : total incohérent après découpage par date");
+    return result;
+  }
+
+  try {
+    return await readWindow(search, 0, Math.ceil(Date.now() / 1000));
+  } catch (error) {
+    if (!(error instanceof MarketChanged)) throw error;
+    return readWindow(search, 0, Math.ceil(Date.now() / 1000));
+  }
 }
 
 function optionalText(value: unknown): string | null {

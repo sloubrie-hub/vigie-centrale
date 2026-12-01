@@ -4,12 +4,11 @@ import { executeCollectorTasks, publishAll, type CollectorOutput, type Collector
 import { deriveCollectionStatus, summarizeCollectionMetrics, summarizeSourceResults } from "@/lib/collection-status";
 import { CollectorDiagnosticError, requestJson, requestText } from "@/lib/http-client";
 import {
+  collectFranceTravailSearch,
   createFranceTravailSearches,
   deduplicateFranceTravailOffers,
   franceTravailOfferUrl,
   persistFranceTravailOffers,
-  selectRelevantFranceTravailOffers,
-  type FranceTravailOffer,
 } from "@/lib/france-travail-job-offer";
 import { upsertJobOfferFromSource } from "@/lib/job-offer-store";
 import { parseRssFeed } from "@/lib/xml-feeds";
@@ -51,7 +50,7 @@ async function blizzard(product: "diablo-4" | "hearthstone", theme: WatchTheme):
   }).filter((item) => item.url && item.title);
 }
 
-async function franceTravail(): Promise<CollectorOutput> {
+export async function readFranceTravailOffers(onPage?: (page: { territory: string; range: string; contentRange: string | null; status: number; rows: number }) => void) {
   const clientId = process.env.FRANCE_TRAVAIL_CLIENT_ID;
   const clientSecret = process.env.FRANCE_TRAVAIL_CLIENT_SECRET;
   if (!clientId || !clientSecret) throw new Error("Identifiants OAuth France Travail requis");
@@ -65,26 +64,35 @@ async function franceTravail(): Promise<CollectorOutput> {
     throw new CollectorDiagnosticError("OAuth France Travail : jeton absent ou invalide", "invalid_response");
   }
   const searches = createFranceTravailSearches();
-  const payloads = await Promise.all(searches.map(async (params) => {
-    const payload = await requestJson<{ resultats?: unknown }>(`https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search?${params}`, {
-      label: "API France Travail",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      allowEmpty: true,
+  const payloads = [];
+  for (const search of searches) {
+    const resultats = await collectFranceTravailSearch(search, async (params) => {
+      const range = params.get("range")!;
+      const response = await requestText(`https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search?${params}`, {
+        label: `API France Travail (${range})`,
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      });
+      let payload;
+      try {
+        payload = response.status === 204 ? { resultats: [] } : JSON.parse(response.text);
+      } catch {
+        throw new CollectorDiagnosticError("Réponse JSON France Travail invalide", "parsing");
+      }
+      onPage?.({ territory: search.has("departement") ? "47" : "47277/30", range,
+        status: response.status, contentRange: response.contentRange, rows: Array.isArray(payload?.resultats) ? payload.resultats.length : 0 });
+      return { resultats: payload?.resultats, contentRange: response.contentRange, status: response.status };
     });
-    if (payload === null) return { resultats: [] as FranceTravailOffer[] };
-    if (!Array.isArray(payload.resultats)) {
-      throw new CollectorDiagnosticError("API France Travail : réponse JSON inattendue", "invalid_response");
-    }
-    const invalidOffer = payload.resultats.some((offer) => !offer || typeof offer !== "object"
-      || typeof (offer as FranceTravailOffer).id !== "string" || typeof (offer as FranceTravailOffer).intitule !== "string");
-    if (invalidOffer) throw new CollectorDiagnosticError("API France Travail : offre invalide dans la réponse", "invalid_response");
-    return { resultats: payload.resultats as FranceTravailOffer[] };
-  }));
+    payloads.push({ resultats });
+  }
   const uniqueOffers = deduplicateFranceTravailOffers(payloads);
+  return uniqueOffers;
+}
+
+async function franceTravail(): Promise<CollectorOutput> {
+  const uniqueOffers = await readFranceTravailOffers();
   const checkedAt = new Date().toISOString();
   await persistFranceTravailOffers(uniqueOffers, checkedAt, upsertJobOfferFromSource);
-  const relevant = selectRelevantFranceTravailOffers(uniqueOffers);
-  const items = relevant.map((offer) => ({
+  const items = uniqueOffers.map((offer) => ({
     id: `ft-${offer.id}`, theme: "Emploi" as const, kind: "live" as const, date: offer.dateCreation || checkedAt,
     title: offer.intitule, summary: clean(offer.description).slice(0, 280), source: "France Travail — API officielle",
     url: franceTravailOfferUrl(offer),
