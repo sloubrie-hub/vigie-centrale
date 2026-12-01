@@ -1,26 +1,26 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { emptySearch, origin, roadRadii, salaryUnits, type EmploymentFilters } from "../lib/employment-search";
+import { emptySearch, roadRadii, salaryUnits, type EmploymentFilters } from "../lib/employment-search";
+import EmploymentDistance from "./employment-distance";
 import styles from "./employment-filters.module.css";
 
 type Offer = {
   external_id: string; source_url: string | null; title_original: string; location_label_original: string | null;
   employer_name_original: string | null; contract_type_original: string | null; publication_date: string | null;
   salary_original: string | null; working_time_original: string | null; experience_original: string | null;
-  latitude: number | null; longitude: number | null; air_km: number | null;
+  latitude: number | null; longitude: number | null; air_km: number | null; distance_basis: "ft" | "mairie" | null; reference_commune: string | null;
 };
 type EmploymentPage = {
-  lot: string; checkedAt: string; collected: number; total: number; located: number; page: number; pageSize: number;
+  lot: string; checkedAt: string; collected: number; total: number; located: number; sourceLocated: number; page: number; pageSize: number;
   territorial: boolean; lastAttemptFailed: boolean; offers: Offer[];
   facets: { contracts: string[]; departments: string[]; sectors: string[] };
 };
 const number = new Intl.NumberFormat("fr-FR");
-const kilometers = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
 const day = new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeZone: "Europe/Paris" });
 const moment = new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Paris" });
 const units: Record<string, string> = { hour: "heure", month: "mois", year: "an" };
-const contractLabels: Record<string, string> = { MIS: "Intérim", SAI: "Contrat saisonnier", LIB: "Profession libérale", FRA: "Franchise", CCE: "Engagement éducatif", REP: "Reprise d’entreprise", unknown: "Non renseigné" };
+const contractLabels: Record<string, string> = { MIS: "Intérim", SAI: "Contrat saisonnier", LIB: "Profession libérale", FRA: "Franchise", CCE: "Engagement éducatif", DDI: "CDD d’insertion", DIN: "CDI intérimaire", REP: "Reprise d’entreprise", unknown: "Non renseigné" };
 const departmentLabels: Record<string, string> = { "33": "Gironde (33)", "47": "Lot-et-Garonne (47)", unknown: "Non renseigné" };
 
 function offerUrl(offer: Offer) {
@@ -119,8 +119,9 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
         {salaryUnits.includes(filters.salary) && <label className={styles.field}>Minimum annoncé (€ / {units[filters.salary]})<input type="number" min="0" max="999999999" step="0.01" value={filters.minimum} placeholder="Sans minimum" onChange={e => { if (!e.target.value || e.target.validity.valid) update("minimum", e.target.value); }} /><small>Seuil appliqué au bas de la fourchette, dans l’unité choisie.</small></label>}
       </div></details>
       <details className={styles.info}><summary>Comment les distances sont-elles calculées ?</summary>
-        <p>Le départ est la mairie de Saint-Sauveur-de-Meilhan. Le filtre voiture utilise la zone accessible par la route calculée par l’IGN. La distance affichée sur chaque offre est mesurée à vol d’oiseau jusqu’au point fourni par France Travail, qui peut représenter la commune. Le lien d’itinéraire permet de vérifier le trajet.</p>
-        {data && <p>{number.format(data.located)} offres avec coordonnées sur {number.format(data.collected)}. Les autres figurent sous « Distance inconnue ».</p>}
+        <p>Les distances partent de la mairie de Saint-Sauveur-de-Meilhan. Vigie utilise le point fourni par France Travail quand il est renseigné. À défaut, elle prend la mairie de la commune identifiée dans l’offre comme point de repère. L’adresse de travail peut différer.</p>
+        <p>La zone en voiture est estimée par l’IGN. Sur chaque fiche localisée, « Calculer le trajet routier » donne le kilométrage du trajet le plus court en voiture vers le point indiqué.</p>
+        {data && <p>{number.format(data.sourceLocated)} offres avec un point France Travail · {number.format(data.located - data.sourceLocated)} situées par la mairie · {number.format(data.collected - data.located)} sans localisation suffisante.</p>}
       </details>
     </section>
     <section id="emploi-resultats" className={styles.results} aria-label="Résultats de recherche">
@@ -135,13 +136,13 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
         {!result.total && <div className="empty"><p>Aucune offre ne correspond à ces critères.</p>{criteria && <button className={styles.reset} onClick={reset}>Afficher toutes les offres</button>}</div>}
         <div className="feed">{result.offers.map(offer => {
           const id = "ft-" + offer.external_id;
-          const located = offer.air_km != null && offer.latitude != null && offer.longitude != null;
-          const route = located ? `https://www.google.com/maps/dir/?api=1&origin=${origin.latitude},${origin.longitude}&destination=${offer.latitude},${offer.longitude}&travelmode=driving` : null;
           return <article className="watch-card live" key={id}>
             <div className="card-rail"><span className="source-state live">France Travail</span><button className="save" onClick={() => toggleSave(id)} aria-label="Enregistrer l’offre" aria-pressed={saved.includes(id)}>{saved.includes(id) ? "★" : "☆"}</button></div>
             <div className="card-meta">{offer.publication_date && <time dateTime={offer.publication_date}>{day.format(new Date(offer.publication_date))}</time>}<span>{offer.location_label_original}</span></div>
             <h2>{offer.title_original}</h2><p>{[offer.employer_name_original, offer.contract_type_original, offer.working_time_original, offer.salary_original, offer.experience_original].filter(Boolean).join(" · ")}</p>
-            <div className={styles.distance}>{located ? `${kilometers.format(offer.air_km!)} km à vol d’oiseau` : "Distance inconnue"}{route && <a href={route} target="_blank" rel="noreferrer">Vérifier l’itinéraire en voiture</a>}</div>
+            {offer.air_km != null && offer.latitude != null && offer.longitude != null
+              ? <EmploymentDistance key={`${offer.latitude},${offer.longitude}`} latitude={offer.latitude} longitude={offer.longitude} airKm={offer.air_km} townHall={offer.distance_basis === "mairie" ? offer.reference_commune : null} />
+              : <div className={styles.distance}>Distance inconnue</div>}
             <div className="card-footer"><span>Réf. {offer.external_id}</span><a href={offerUrl(offer)} target="_blank" rel="noreferrer">Consulter l’offre</a></div>
           </article>;
         })}</div>{pager}</>}
