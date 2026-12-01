@@ -23,3 +23,14 @@ test("le contour routier garde les enclaves et les îlots et rejette une géomé
   assert.throws(() => roadPolygons({ type: "Polygon", coordinates: [[...ring.slice(0,3),[2,2]]] }));
   assert.throws(() => roadPolygons({ type: "LineString", coordinates: ring }));
 });
+
+test("la localisation par commune distingue code INSEE, homonymes et codes postaux partagés", async () => {
+  const { communeReference } = await import("../lib/employment-communes.ts");
+  const { points, aliases } = JSON.parse(communeReference);
+  assert.equal(aliases["33:langon"], "33227");
+  assert.equal(aliases["47:reunion"], aliases["47:lareunion"]);
+  assert.equal(aliases["47:stsauveurdemeilhan"], "47277");
+  assert.equal(aliases["cp:47180"], null);
+  assert.equal(points["47157"].name, "Marmande");
+  assert.deepEqual(points["47157"].post, ["47200"]);
+});
