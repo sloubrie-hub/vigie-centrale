@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { archiveItemsWithStore } from "@/lib/archive-identity";
+import { includeHubYoutube } from "@/lib/youtube-collection";
 import { assessDataReliability, calculateSourceHealth, HEALTH_WINDOW_SIZE, type SourceRunObservation } from "@/lib/source-health";
 import type { CollectionStatus, CollectionSummary, ReliabilitySummary, SourceDefinition, SourceHealth, SourceRunStatus, WatchItem } from "@/lib/watch-types";
 
@@ -63,7 +64,22 @@ export async function finishCollectionRun(input: {
 export async function archiveItems(items: WatchItem[]) {
   const sql = requireDatabase();
   return archiveItemsWithStore(items, async (rows) => {
-    await sql.transaction(rows.map((row) => sql`WITH target AS (
+    // Distinct France Travail identifiers may share a partner URL.
+    const jobs = rows.filter(row => row.theme === "Emploi" && row.source_id.startsWith("ft-"));
+    const otherRows = rows.filter(row => row.theme !== "Emploi" || !row.source_id.startsWith("ft-"));
+    const writes = [];
+    for (let start = 0; start < jobs.length; start += 250) {
+      writes.push(sql`INSERT INTO watch_archive
+        (source_id, theme, published_at, title, summary, source, url, priority, tags)
+        SELECT source_id, theme, published_at, title, summary, source, url, priority, tags::jsonb
+        FROM jsonb_to_recordset(${JSON.stringify(jobs.slice(start, start + 250))}::jsonb)
+          AS j(source_id text, theme text, published_at timestamptz, title text, summary text,
+               source text, url text, priority text, tags text)
+        ON CONFLICT (source_id) DO UPDATE SET published_at = EXCLUDED.published_at,
+          title = EXCLUDED.title, summary = EXCLUDED.summary, url = EXCLUDED.url,
+          priority = EXCLUDED.priority, tags = EXCLUDED.tags, last_seen_at = NOW()`);
+    }
+    writes.push(...otherRows.map((row) => sql`WITH target AS (
         SELECT source_id FROM watch_archive
         WHERE source_id = ${row.source_id} OR (source = ${row.source} AND (
           url = ${row.url} OR (CAST(${row.youtube_video_id} AS text) IS NOT NULL AND (
@@ -90,6 +106,7 @@ export async function archiveItems(items: WatchItem[]) {
       ON CONFLICT (source_id) DO UPDATE SET title = EXCLUDED.title,
         summary = EXCLUDED.summary, url = EXCLUDED.url, priority = EXCLUDED.priority,
         tags = EXCLUDED.tags, last_seen_at = NOW()`));
+    await sql.transaction(writes);
   });
 }
 
@@ -99,7 +116,7 @@ export async function readLatestItems(limit = 300): Promise<WatchItem[]> {
   const safeLimit = Math.max(1, Math.min(limit, 500));
   const rows = await sql`SELECT source_id, theme, published_at, title, summary, source, url,
     priority, tags, first_seen_at FROM watch_archive ORDER BY published_at DESC LIMIT ${safeLimit}`;
-  return rows.map((row) => ({
+  const items: WatchItem[] = rows.map((row) => ({
     id: String(row.source_id), theme: String(row.theme) as WatchItem["theme"], kind: "live",
     date: new Date(String(row.published_at)).toISOString(), title: String(row.title),
     summary: String(row.summary), source: String(row.source), url: String(row.url),
@@ -107,6 +124,7 @@ export async function readLatestItems(limit = 300): Promise<WatchItem[]> {
     tags: Array.isArray(row.tags) ? row.tags.map(String) : [],
     archivedAt: new Date(String(row.first_seen_at)).toISOString(),
   }));
+  return includeHubYoutube(items, safeLimit);
 }
 
 export async function readCollectionState(): Promise<{ collection: CollectionSummary; sources: SourceHealth[]; reliability: ReliabilitySummary }> {

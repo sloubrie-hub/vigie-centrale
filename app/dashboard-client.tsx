@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import EmploymentFeed from "./employment-feed";
 
 type Theme = "Diablo 4" | "Hearthstone" | "Emploi" | "CIP & réglementation" | "Tech & gadgets" | "IA";
 type DataKind = "live";
@@ -101,6 +102,10 @@ export default function DashboardClient({ initialSnapshot }: { initialSnapshot: 
   };
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("theme") === "emploi") setActiveTheme("Emploi");
+  }, []);
+
+  useEffect(() => {
     if (collection?.status !== "running") return;
     const timer = window.setInterval(() => { void refresh(false); }, 5000);
     return () => window.clearInterval(timer);
@@ -153,7 +158,7 @@ export default function DashboardClient({ initialSnapshot }: { initialSnapshot: 
         <div className="theme-nav">
           <p>THÈMES</p>
           <button className={activeTheme === "Tous" ? "theme-link selected" : "theme-link"} onClick={() => { setActiveTheme("Tous"); setView("feed"); }}><span className="dot all" />Tous les sujets <b>{items.length}</b></button>
-          {themes.map((theme) => <button key={theme.name} className={activeTheme === theme.name ? "theme-link selected" : "theme-link"} onClick={() => { setActiveTheme(theme.name); setView("feed"); }}><span className={`dot ${theme.color}`} />{theme.name}<b>{items.filter(i => i.theme === theme.name).length}</b></button>)}
+          {themes.map((theme) => <button key={theme.name} className={activeTheme === theme.name ? "theme-link selected" : "theme-link"} onClick={() => { setActiveTheme(theme.name); setView("feed"); }}><span className={`dot ${theme.color}`} />{theme.name}<b>{theme.name === "Emploi" ? sourceStates.find(source => source.id === "france-travail")?.count ?? "…" : items.filter(i => i.theme === theme.name).length}</b></button>)}
         </div>
         <div className="sidebar-status"><span className={collecting || loading ? "pulse loading" : collection?.status === "completed" ? "pulse live" : "pulse"} /><div><strong>{statusLabel}</strong><small>{lastRefresh ? `Dernière collecte : ${new Date(lastRefresh).toLocaleString("fr-FR", {day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}` : "Aucune collecte enregistrée"}</small></div></div>
       </aside>
@@ -165,7 +170,7 @@ export default function DashboardClient({ initialSnapshot }: { initialSnapshot: 
           <div className="top-actions"><button title="Éléments enregistrés">☆ <span>{saved.length}</span></button><div className="avatar">SL</div></div>
         </header>
 
-        {view === "feed" ? <div className="content">
+        {view === "feed" && activeTheme === "Emploi" ? <EmploymentFeed key={query.trim()} query={query} saved={saved} toggleSave={toggleSave} /> : view === "feed" ? <div className="content">
           <section className="hero">
             <div><p className="eyebrow">{new Intl.DateTimeFormat("fr-FR", {weekday:"long",day:"numeric",month:"long",year:"numeric"}).format(new Date()).toUpperCase()}</p><h1>Votre veille, sans bruit.</h1><p>Un seul espace pour repérer ce qui mérite vraiment votre attention.</p></div>
             <div className="hero-metric"><span>À traiter</span><strong>{visible.filter(i => i.priority === "Haute").length}</strong><small>alertes prioritaires</small></div>

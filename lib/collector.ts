@@ -11,7 +11,8 @@ import {
   persistFranceTravailOffers,
 } from "@/lib/france-travail-job-offer";
 import { upsertJobOfferFromSource } from "@/lib/job-offer-store";
-import { parseRssFeed, parseYoutubeFeed } from "@/lib/xml-feeds";
+import { parseRssFeed } from "@/lib/xml-feeds";
+import { createYoutubeTasks, youtubeChannels } from "@/lib/youtube-collection";
 import type { SourceDefinition, WatchItem, WatchTheme } from "@/lib/watch-types";
 
 type BlizzardEntry = { contentId: string; properties?: { title?: string; category?: string; summary?: string; lastUpdated?: string; publishDate?: string; newsUrl?: string } };
@@ -49,7 +50,7 @@ async function blizzard(product: "diablo-4" | "hearthstone", theme: WatchTheme):
   }).filter((item) => item.url && item.title);
 }
 
-async function franceTravail(): Promise<CollectorOutput> {
+export async function readFranceTravailOffers(onPage?: (page: { territory: string; range: string; contentRange: string | null; status: number; rows: number }) => void) {
   const clientId = process.env.FRANCE_TRAVAIL_CLIENT_ID;
   const clientSecret = process.env.FRANCE_TRAVAIL_CLIENT_SECRET;
   if (!clientId || !clientSecret) throw new Error("Identifiants OAuth France Travail requis");
@@ -63,17 +64,32 @@ async function franceTravail(): Promise<CollectorOutput> {
     throw new CollectorDiagnosticError("OAuth France Travail : jeton absent ou invalide", "invalid_response");
   }
   const searches = createFranceTravailSearches();
-  const payloads = await Promise.all(searches.map(async (search) => ({
-    resultats: await collectFranceTravailSearch(search, (params) => requestJson<{ resultats?: unknown }>(
-      `https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search?${params}`,
-      {
-        label: `API France Travail (${params.get("range")})`,
+  const payloads = [];
+  for (const search of searches) {
+    const resultats = await collectFranceTravailSearch(search, async (params) => {
+      const range = params.get("range")!;
+      const response = await requestText(`https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search?${params}`, {
+        label: `API France Travail (${range})`,
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-        allowEmpty: true,
-      },
-    )),
-  })));
+      });
+      let payload;
+      try {
+        payload = response.status === 204 ? { resultats: [] } : JSON.parse(response.text);
+      } catch {
+        throw new CollectorDiagnosticError("Réponse JSON France Travail invalide", "parsing");
+      }
+      onPage?.({ territory: search.has("departement") ? "47" : "47277/30", range,
+        status: response.status, contentRange: response.contentRange, rows: Array.isArray(payload?.resultats) ? payload.resultats.length : 0 });
+      return { resultats: payload?.resultats, contentRange: response.contentRange, status: response.status };
+    });
+    payloads.push({ resultats });
+  }
   const uniqueOffers = deduplicateFranceTravailOffers(payloads);
+  return uniqueOffers;
+}
+
+async function franceTravail(): Promise<CollectorOutput> {
+  const uniqueOffers = await readFranceTravailOffers();
   const checkedAt = new Date().toISOString();
   await persistFranceTravailOffers(uniqueOffers, checkedAt, upsertJobOfferFromSource);
   const items = uniqueOffers.map((offer) => ({
@@ -85,16 +101,6 @@ async function franceTravail(): Promise<CollectorOutput> {
   }));
   return { items, itemsCollected: uniqueOffers.length };
 }
-
-const youtubeChannels = [
-  { id: "youtube-mathrais", creator: "Mathrais", channelId: "UCkhScOO1FChfqWbE8eR-ZSA", theme: "Hearthstone" as const },
-  { id: "youtube-oliech", creator: "Oliech", channelId: "UCTdicWbtwYfLyZ7S1M9XuIQ", theme: "Hearthstone" as const },
-  { id: "youtube-shadybunny", creator: "Shadybunny", channelId: "UCb1UDLJOk4n7qZa-Y0z7Yig", theme: "Hearthstone" as const },
-  { id: "youtube-jeef", creator: "Jeef", channelId: "UCK3rJ7OXrXZIcnw-xYrSXOg", theme: "Hearthstone" as const },
-  { id: "youtube-cliptis", creator: "Cliptis", channelId: "UCTNiHLvyyV1r4-OLb8xaL5g", theme: "Diablo 4" as const },
-  { id: "youtube-rob2628", creator: "Rob2628", channelId: "UCLxdlfnTN3G02ekxOwoIzYw", theme: "Diablo 4" as const },
-  { id: "youtube-wudijo", creator: "wudijo", channelId: "UCXApYvw59S9MypwdXb1Pe_w", theme: "Diablo 4" as const },
-];
 
 export const sourceDefinitions: SourceDefinition[] = [
   { id: "blizzard-diablo-4", name: "Blizzard Diablo IV", theme: "Diablo 4", connectorType: "blizzard", active: true },
@@ -118,10 +124,7 @@ function createTasks(): CollectorTask[] {
     { source: get("rss-unml"), run: async () => publishAll(parseRssFeed((await requestText("https://www.unml.info/feed/", { label: "RSS UNML", headers: { "User-Agent": "Vigie-Centrale/1.0" } })).text, "UNML", "CIP & réglementation", ["Mission Locale", "Réseau"], 5)) },
     { source: get("rss-google"), run: async () => publishAll(parseRssFeed((await requestText("https://blog.google/rss/", { label: "RSS Google", headers: { "User-Agent": "Vigie-Centrale/1.0" } })).text, "Google — blog officiel", "Tech & gadgets", ["Google", "Produit"], 4)) },
     { source: get("rss-microsoft"), run: async () => publishAll(parseRssFeed((await requestText("https://blogs.microsoft.com/feed/", { label: "RSS Microsoft", headers: { "User-Agent": "Vigie-Centrale/1.0" } })).text, "Microsoft — blog officiel", "Tech & gadgets", ["Microsoft", "Produit"], 4)) },
-    ...youtubeChannels.map((channel) => ({
-      source: get(channel.id),
-      run: async () => publishAll(parseYoutubeFeed((await requestText(`https://www.youtube.com/feeds/videos.xml?channel_id=${channel.channelId}`, { label: `YouTube ${channel.creator}`, headers: { "User-Agent": "Vigie-Centrale/1.0" } })).text, channel.creator, channel.theme, 2)),
-    })),
+    ...createYoutubeTasks(get),
     { source: get("france-travail"), run: franceTravail, timeoutMs: FRANCE_TRAVAIL_TIMEOUT_MS },
     ...aiSources.map((source) => ({
       source: get(source.id),

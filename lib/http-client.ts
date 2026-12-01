@@ -34,7 +34,7 @@ export type HttpRequestOptions = RequestInit & {
   sleep?: (durationMs: number) => Promise<void>;
 };
 
-type TextResponse = { status: number; text: string };
+type TextResponse = { status: number; text: string; contentRange: string | null };
 
 const wait = (durationMs: number) => new Promise<void>((resolve) => setTimeout(resolve, durationMs));
 
@@ -121,7 +121,7 @@ export async function requestText(url: string, options: HttpRequestOptions): Pro
       if (contentType && acceptedContentTypes && !acceptedContentTypes.some((type) => contentType.includes(type))) {
         throw new CollectorDiagnosticError(`${label} : type de réponse inattendu`, "invalid_response");
       }
-      return { status: response.status, text: await readBoundedBody(response, maxResponseBytes, label) };
+      return { status: response.status, contentRange: response.headers.get("content-range"), text: await readBoundedBody(response, maxResponseBytes, label) };
     } catch (error) {
       let diagnostic: CollectorDiagnosticError;
       if (error instanceof CollectorDiagnosticError) diagnostic = error;

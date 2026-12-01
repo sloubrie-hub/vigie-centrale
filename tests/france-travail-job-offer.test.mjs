@@ -143,7 +143,7 @@ test("une page complète appelle la suivante, puis une page partielle arrête sa
         ? { resultats: Array.from({ length: 3 }, (_, index) => ({ id: `PAGE-1-${index}`, intitule: `Métier ${index}` })) }
         : { resultats: [{ id: "PAGE-2", intitule: "Autre métier" }] };
     },
-    { pageSize: 3, maxPages: 5 },
+    { pageSize: 3 },
   );
   assert.deepEqual(ranges, ["0-2", "3-5"]);
   assert.equal(offers.length, 4);
@@ -166,20 +166,46 @@ test("une offre présente sur deux pages n'est collectée qu'une fois", async ()
     return page === 1
       ? { resultats: [{ id: "DUP", intitule: "Métier A" }, { id: "UNIQUE", intitule: "Métier B" }] }
       : { resultats: [{ id: "DUP", intitule: "Métier A actualisé" }] };
-  }, { pageSize: 2, maxPages: 3 });
+  }, { pageSize: 2 });
   assert.deepEqual(offers.map((offer) => offer.id), ["DUP", "UNIQUE"]);
 });
 
-test("la limite de sécurité arrête une pagination toujours pleine", async () => {
-  let calls = 0;
-  await assert.rejects(
-    collectFranceTravailSearch(new URLSearchParams({ departement: "47" }), async () => {
-      calls += 1;
-      return { resultats: [{ id: `A-${calls}`, intitule: "Métier A" }] };
-    }, { pageSize: 1, maxPages: 2 }),
-    /limite de sécurité atteinte après 2 pages/,
-  );
-  assert.equal(calls, 2);
+test("la plage 3000-3149 et les recherches plus larges restent accessibles", async () => {
+  for (const size of [3000, 3150, 4100]) {
+    const rows = Array.from({ length: size }, (_, i) => ({
+      id: String(i), intitule: i % 2 ? "Cariste" : "Infirmier",
+      dateCreation: new Date(Date.UTC(2026, 9, 1) - i * 60000).toISOString(),
+    }));
+    const ranges = [];
+    let partitions = 0;
+    const offers = await collectFranceTravailSearch(new URLSearchParams({ departement: "47", sort: "1" }), async (params) => {
+      const min = params.get("minCreationDate");
+      const max = params.get("maxCreationDate");
+      const filtered = rows.filter(row => (!min || Date.parse(row.dateCreation) >= Date.parse(min))
+        && (!max || Date.parse(row.dateCreation) <= Date.parse(max)));
+      const [start, end] = params.get("range").split("-").map(Number);
+      assert.ok(start <= 3000);
+      assert.equal(params.get("departement"), "47");
+      if (min || max) partitions++;
+      ranges.push(start);
+      const resultats = filtered.slice(start, end + 1);
+      return { resultats, status: 206, contentRange: `offres ${start}-${start + resultats.length - 1}/${filtered.length}` };
+    });
+    assert.equal(offers.length, size);
+    assert.deepEqual(new Set(offers.map(row => row.id)), new Set(rows.map(row => row.id)));
+    if (size === 3150) assert.ok(ranges.includes(3000));
+    if (size === 4100) assert.ok(partitions > 0);
+  }
+});
+
+test("une page partielle incohérente ne devient pas un lot complet", async () => {
+  const search = new URLSearchParams({ departement: "47" });
+  await assert.rejects(collectFranceTravailSearch(search, async () => ({
+    resultats: [{ id: "A", intitule: "Boulanger" }], status: 206, contentRange: "offres 0-0/5",
+  })), /diffère du total/);
+  assert.deepEqual(await collectFranceTravailSearch(search, async () => ({
+    resultats: [], status: 204, contentRange: "offres *\/0",
+  })), []);
 });
 
 test("une réponse paginée invalide produit un diagnostic explicite", async () => {
@@ -194,7 +220,7 @@ test("une réponse paginée invalide produit un diagnostic explicite", async () 
         { id: "A", intitule: "Métier A" },
         { id: "B", intitule: "Métier B" },
       ] }),
-      { pageSize: 1, maxPages: 2 },
+      { pageSize: 1 },
     ),
     /2 résultats pour une plage de 1/,
   );
