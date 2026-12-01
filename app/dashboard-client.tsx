@@ -77,6 +77,7 @@ const formatDuration = (value: number | null) => value === null
 export default function DashboardClient({ initialSnapshot }: { initialSnapshot: InitialSnapshot }) {
   const [activeTheme, setActiveTheme] = useState<Theme | "Tous">("Tous");
   const [query, setQuery] = useState("");
+  const [jobQuery, setJobQuery] = useState("");
   const [saved, setSaved] = useState<(number | string)[]>([]);
   const [view, setView] = useState<"feed" | "archive" | "sources">("feed");
   const [liveItems, setLiveItems] = useState<Item[]>(initialSnapshot.items);
@@ -146,6 +147,8 @@ export default function DashboardClient({ initialSnapshot }: { initialSnapshot: 
     return themeOk && (!q || `${item.title} ${item.summary} ${item.tags.join(" ")}`.toLowerCase().includes(q));
   });
 
+  const searchingJobs = view === "feed" && activeTheme === "Emploi";
+
   return (
     <main className="app-shell">
       <aside className="sidebar">
@@ -166,11 +169,11 @@ export default function DashboardClient({ initialSnapshot }: { initialSnapshot: 
       <section className="workspace">
         <header className="topbar">
           <div className="mobile-brand">Vigie Centrale</div>
-          <label className="search"><span>⌕</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Rechercher un sujet, un lieu, une source…" /></label>
+          <label className="search"><span>⌕</span><input type="search" aria-label={searchingJobs ? "Mots-clés des offres" : "Rechercher dans la veille"} value={searchingJobs ? jobQuery : query} onChange={(e) => (searchingJobs ? setJobQuery : setQuery)(e.target.value)} placeholder={searchingJobs ? "Métier, employeur, mot-clé ou référence…" : "Rechercher un sujet, un lieu, une source…"} /></label>
           <div className="top-actions"><button title="Éléments enregistrés">☆ <span>{saved.length}</span></button><div className="avatar">SL</div></div>
         </header>
 
-        {view === "feed" && activeTheme === "Emploi" ? <EmploymentFeed key={query.trim()} query={query} saved={saved} toggleSave={toggleSave} /> : view === "feed" ? <div className="content">
+        {searchingJobs ? <EmploymentFeed query={jobQuery} clearQuery={() => setJobQuery("")} saved={saved} toggleSave={toggleSave} /> : view === "feed" ? <div className="content">
           <section className="hero">
             <div><p className="eyebrow">{new Intl.DateTimeFormat("fr-FR", {weekday:"long",day:"numeric",month:"long",year:"numeric"}).format(new Date()).toUpperCase()}</p><h1>Votre veille, sans bruit.</h1><p>Un seul espace pour repérer ce qui mérite vraiment votre attention.</p></div>
             <div className="hero-metric"><span>À traiter</span><strong>{visible.filter(i => i.priority === "Haute").length}</strong><small>alertes prioritaires</small></div>
