@@ -35,3 +35,7 @@
   .resultBar .field { flex-wrap: wrap; }
   .results { scroll-margin-top: 115px; }
 }
+
+.statisticsTable { border-collapse: collapse; width: 100%; text-align: left; }
+.statisticsTable th, .statisticsTable td { padding: .5rem; border-bottom: 1px solid currentColor; }
+.statisticsTable meter { inline-size: min(8rem, 24vw); margin-inline-end: .4rem; }

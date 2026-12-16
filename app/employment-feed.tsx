@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { emptySearch, roadRadii, salaryUnits, type EmploymentFilters } from "../lib/employment-search";
 import EmploymentDistance from "./employment-distance";
+import EmploymentObservatory from "./employment-observatory";
 import styles from "./employment-filters.module.css";
 
 type Offer = {
@@ -124,6 +125,7 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
         {data && <p>{number.format(data.sourceLocated)} offres avec un point France Travail · {number.format(data.located - data.sourceLocated)} situées par la mairie · {number.format(data.collected - data.located)} sans localisation suffisante.</p>}
       </details>
     </section>
+    <EmploymentObservatory criteria={criteria} refresh={refresh} />
     <section id="emploi-resultats" className={styles.results} aria-label="Résultats de recherche">
       <div className={styles.resultBar}><div aria-live="polite">{result ? <><strong>{number.format(result.total)} {result.total === 1 ? "offre" : "offres"}</strong>{(criteria && result.total !== result.collected) ? ` sur ${number.format(result.collected)}` : ""}</> : loading ? "Recherche en cours…" : ""}</div>
         {select("sort", "Trier par", "Plus récentes", choice("near", "Plus proches à vol d’oiseau"))}</div>

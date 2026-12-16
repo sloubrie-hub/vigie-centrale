@@ -16,6 +16,9 @@ export async function GET(request: Request) {
   const page = Number(params.get("page") ?? 1);
   const offset = (page - 1) * pageSize;
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(offset)) return error("Numéro de page invalide", 400);
+  const stats = params.get("view") === "stats";
+  const months = Number(params.get("months") ?? 6);
+  if (stats && ![3, 6, 12].includes(months)) return error("Période statistique invalide", 400);
   const f = parseEmploymentSearch(params);
   if (!f) return error("Critère de recherche invalide", 400);
   if (!process.env.DATABASE_URL) return error("Base emploi indisponible", 503);
@@ -35,10 +38,15 @@ export async function GET(request: Request) {
         SELECT id, started_at, finished_at, items_collected, items_published
         FROM source_runs WHERE source_id = 'france-travail' AND status = 'completed'
         ORDER BY finished_at DESC LIMIT 1
+      ), bounds AS MATERIALIZED (
+        SELECT run.*, (finished_at AT TIME ZONE 'Europe/Paris')::date AS end_day,
+          timestamp '2026-12-01 17:21:00' AT TIME ZONE 'Europe/Paris' AS history_start,
+          date_trunc('month', finished_at AT TIME ZONE 'Europe/Paris')::date AS end_month
+        FROM run
       ), reference AS MATERIALIZED (
         SELECT ${communeReference}::jsonb AS book
       ), incoming AS (
-        SELECT s.external_id, s.source_url, o.title_original, o.location_label_original, o.insee_code, o.postal_code,
+        SELECT s.external_id, s.source_url, s.last_seen_at BETWEEN run.started_at AND run.finished_at AS in_lot, o.title_original, o.location_label_original, o.insee_code, o.postal_code,
           o.employer_name_original, o.contract_type_original, o.publication_date, o.salary_original, o.working_time_original,
           o.experience_original, o.rome_code_original, o.rome_title_original,
           s.raw_payload->>'typeContrat' AS contract_code, s.raw_payload->>'alternance' AS work_study,
@@ -53,8 +61,13 @@ export async function GET(request: Request) {
           CASE WHEN o.latitude IS NOT NULL AND o.longitude IS NOT NULL AND (o.latitude <> 0 OR o.longitude <> 0)
                THEN o.longitude
                WHEN (s.raw_payload #>> '{lieuTravail,longitude}') ~ '^-?[0-9]{1,3}([.][0-9]{1,18})?$' THEN (s.raw_payload #>> '{lieuTravail,longitude}')::float8 END AS stored_lon
-        FROM run JOIN job_offer_sources s ON s.source_id = 'france-travail' AND s.last_seen_at BETWEEN run.started_at AND run.finished_at
+        FROM bounds run JOIN job_offer_sources s ON s.source_id = 'france-travail'
+          AND s.last_seen_at >= CASE WHEN ${stats} THEN least(run.history_start, run.started_at) ELSE run.started_at END
+          AND s.last_seen_at <= run.finished_at
         JOIN job_offers o ON o.id = s.job_offer_id
+        WHERE NOT ${stats} OR s.last_seen_at >= run.started_at OR
+          (o.publication_date >= ((run.history_start AT TIME ZONE 'Europe/Paris')::date::timestamp AT TIME ZONE 'Europe/Paris')
+            AND o.publication_date >= ((run.end_month - make_interval(months => greatest(${months}, 3) - 1)) AT TIME ZONE 'Europe/Paris'))
       ), identified AS MATERIALIZED (
         SELECT i.*, (stored_lat BETWEEN -90 AND 90 AND stored_lon BETWEEN -180 AND 180
           AND (stored_lat <> 0 OR stored_lon <> 0)) AS has_point, book->'points'->coalesce(
@@ -69,7 +82,7 @@ export async function GET(request: Request) {
           CASE WHEN has_point THEN 'ft' WHEN commune IS NOT NULL THEN 'mairie' END AS distance_basis
         FROM identified i
       ), observed AS MATERIALIZED (
-        SELECT o.external_id, o.source_url, o.title_original, o.location_label_original,
+        SELECT o.external_id, o.source_url, o.in_lot, o.title_original, o.location_label_original,
           coalesce(nullif(o.postal_code,''), o.commune->>'post') AS postal_code,
           o.employer_name_original, o.contract_type_original, o.publication_date, o.salary_original,
           o.working_time_original, o.experience_original, o.rome_code_original, o.rome_title_original,
@@ -85,7 +98,7 @@ export async function GET(request: Request) {
           coalesce(o.salary_original ~* '[0-9][0-9[:space:]\u202f\u00a0.,]*[[:space:]]*(eur|€)', false) AS salary_shown,
           CASE WHEN o.salary_original ~* '^horaire' THEN 'hour' WHEN o.salary_original ~* '^mensuel' THEN 'month'
                WHEN o.salary_original ~* '^annuel' THEN 'year' END AS salary_period,
-          CASE WHEN ${minimum}::numeric IS NOT NULL THEN regexp_match(o.salary_original, ${lowerAmount}, 'i') END AS amounts,
+          CASE WHEN ${minimum}::numeric IS NOT NULL OR ${stats} THEN regexp_match(o.salary_original, ${lowerAmount}, 'i') END AS amounts,
           CASE WHEN search_lat IS NOT NULL THEN 12742.0 * asin(sqrt(least(1.0, power(sin(radians(search_lat - ${origin.latitude}) / 2), 2)
                  + cos(radians(${origin.latitude})) * cos(radians(search_lat)) * power(sin(radians(search_lon - ${origin.longitude}) / 2), 2))))
                END AS air_km
@@ -105,7 +118,7 @@ export async function GET(request: Request) {
           AND (${f.contract} = '' OR contract = ${f.contract} OR (${f.contract} = 'alternance' AND alternance))
           AND (${f.hours} = '' OR hours = ${f.hours}) AND (${f.experience} = '' OR experience = ${f.experience})
           AND (${f.sector} = '' OR sector = ${f.sector} OR (${f.sector} = 'unknown' AND sector = ''))
-          AND (${f.days || null}::integer IS NULL OR publication_date BETWEEN now() - make_interval(hours => ${Number(f.days) * 24}) AND now())
+
           AND (${f.salary} = '' OR (${f.salary} = 'shown' AND salary_shown) OR (${f.salary} = 'unknown' AND NOT salary_shown)
             OR (salary_shown AND salary_period = ${f.salary}))
           AND (${minimum}::numeric IS NULL OR replace(regexp_replace(amounts[1] || coalesce(amounts[2], ''), '[[:space:]\u202f\u00a0]', '', 'g'), ',', '.')::numeric >= ${minimum}::numeric)
@@ -113,22 +126,84 @@ export async function GET(request: Request) {
           AND (NOT ${byRoad}::boolean OR (air_km IS NOT NULL AND (${f.zone} <> 'outside30') = EXISTS (
             SELECT FROM road_area r WHERE r.boundary @> point(longitude, latitude)
             AND NOT EXISTS (SELECT FROM unnest(r.holes) hole WHERE hole @> point(longitude, latitude)))))
+      ), current_matches AS MATERIALIZED (
+        SELECT * FROM matches WHERE in_lot
+          AND (${f.days || null}::integer IS NULL OR publication_date BETWEEN now() - make_interval(hours => ${Number(f.days) * 24}) AND now())
+      ), historical AS MATERIALIZED (
+        SELECT m.*, (publication_date AT TIME ZONE 'Europe/Paris')::date AS published_day
+        FROM matches m CROSS JOIN bounds b WHERE ${stats}
+          AND (publication_date AT TIME ZONE 'Europe/Paris')::date BETWEEN
+            (b.history_start AT TIME ZONE 'Europe/Paris')::date AND b.end_day - 1
+      ), stock_roles AS (
+        SELECT rome_code_original AS code, coalesce(max(nullif(rome_title_original,'')), rome_code_original) AS label, count(*)::int AS count
+        FROM current_matches WHERE ${stats} AND nullif(rome_code_original,'') IS NOT NULL
+        GROUP BY rome_code_original ORDER BY count DESC, code LIMIT 10
+      ), coverage AS (
+        SELECT count(DISTINCT (r.finished_at AT TIME ZONE 'Europe/Paris')::date)::int AS checked_days
+        FROM bounds b JOIN source_runs r ON r.source_id = 'france-travail' AND r.status = 'completed'
+          AND r.items_collected = r.items_published AND r.finished_at >= b.history_start
+          AND (r.finished_at AT TIME ZONE 'Europe/Paris')::date BETWEEN b.end_day - 56 AND b.end_day - 1
+        WHERE ${stats}
+      ), movements AS (
+        SELECT h.rome_code_original AS code, coalesce(max(nullif(h.rome_title_original,'')), h.rome_code_original) AS label,
+          count(*) FILTER (WHERE h.published_day >= b.end_day - 28)::int AS recent,
+          count(*) FILTER (WHERE h.published_day < b.end_day - 28)::int AS previous
+        FROM historical h CROSS JOIN bounds b CROSS JOIN coverage c
+        WHERE c.checked_days = 56 AND h.published_day >= b.end_day - 56 AND nullif(h.rome_code_original,'') IS NOT NULL
+        GROUP BY h.rome_code_original
+        HAVING count(*) >= 5
+      ), calendar AS (
+        SELECT to_char(day, 'YYYY-MM') AS month, CASE
+          WHEN (day + interval '1 month')::date <= (b.history_start AT TIME ZONE 'Europe/Paris')::date THEN NULL
+          WHEN NOT EXISTS (
+            SELECT FROM source_runs r WHERE r.source_id = 'france-travail' AND r.status = 'completed'
+              AND r.items_collected = r.items_published AND r.finished_at >= b.history_start
+              AND (r.finished_at AT TIME ZONE 'Europe/Paris')::date >= day::date
+              AND (r.finished_at AT TIME ZONE 'Europe/Paris')::date < (day + interval '1 month')::date
+              AND r.finished_at <= b.finished_at) THEN NULL
+          ELSE (SELECT count(*)::int FROM historical WHERE published_day >= day::date AND published_day < (day + interval '1 month')::date)
+          END AS count,
+          (SELECT count(DISTINCT (r.finished_at AT TIME ZONE 'Europe/Paris')::date)::int FROM source_runs r
+            WHERE r.source_id = 'france-travail' AND r.status = 'completed' AND r.items_collected = r.items_published
+              AND r.finished_at >= b.history_start AND r.finished_at <= b.finished_at
+              AND (r.finished_at AT TIME ZONE 'Europe/Paris')::date >= day::date
+              AND (r.finished_at AT TIME ZONE 'Europe/Paris')::date < (day + interval '1 month')::date) AS checked_days
+        FROM bounds b CROSS JOIN LATERAL generate_series(b.end_month - make_interval(months => ${months} - 1), b.end_month::timestamp, interval '1 month') AS cal(day)
+        WHERE ${stats}
+      ), salary_samples AS (
+        SELECT salary_period AS unit,
+          replace(regexp_replace(amounts[1] || coalesce(amounts[2], ''), '[[:space:]  ]', '', 'g'), ',', '.')::numeric AS amount
+        FROM current_matches WHERE ${stats} AND salary_period IS NOT NULL AND amounts IS NOT NULL AND salary_original !~* '(^|[^[:alpha:]])net([^[:alpha:]]|$)'
+      ), salaries AS (
+        SELECT unit, count(*)::int AS count, percentile_cont(0.5) WITHIN GROUP (ORDER BY amount)::float8 AS median
+        FROM salary_samples WHERE amount > 0 GROUP BY unit
       ), page_rows AS (
         SELECT external_id, source_url, title_original, location_label_original, employer_name_original, contract_type_original,
           publication_date, salary_original, working_time_original, experience_original, sector, latitude, longitude, air_km, distance_basis, reference_commune,
           CASE WHEN ${f.sort} = 'near' THEN air_km END AS sort_distance
-        FROM matches ORDER BY sort_distance NULLS LAST, publication_date DESC NULLS LAST, external_id LIMIT ${pageSize} OFFSET ${offset}
+        FROM current_matches WHERE NOT ${stats} ORDER BY sort_distance NULLS LAST, publication_date DESC NULLS LAST, external_id LIMIT ${pageSize} OFFSET ${offset}
       )
-      SELECT run.*, (SELECT count(*)::int FROM observed) AS stored, (SELECT count(*)::int FROM matches) AS matched,
-        (SELECT count(air_km)::int FROM observed) AS located,
-        (SELECT count(*)::int FROM observed WHERE distance_basis = 'ft') AS source_located,
-        (SELECT array_agg(DISTINCT contract ORDER BY contract) FROM observed) AS contracts,
-        (SELECT array_agg(DISTINCT department ORDER BY department) FROM observed) AS departments,
-        (SELECT array_agg(DISTINCT sector ORDER BY sector) FROM observed WHERE sector <> '') AS sectors,
+      SELECT run.*, CASE WHEN ${stats} THEN jsonb_build_object(
+        'top', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC, code) FROM stock_roles t), '[]'::jsonb),
+        'rises', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY recent - previous DESC, code) FROM (SELECT * FROM movements WHERE recent > previous ORDER BY recent - previous DESC, code LIMIT 10) t), '[]'::jsonb),
+        'falls', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY recent - previous, code) FROM (SELECT * FROM movements WHERE recent < previous ORDER BY recent - previous, code LIMIT 10) t), '[]'::jsonb),
+        'checkedDays', (SELECT checked_days FROM coverage),
+        'monthly', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY month) FROM calendar t), '[]'::jsonb),
+        'salaries', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY unit) FROM salaries t), '[]'::jsonb),
+        'unknownRole', (SELECT count(*)::int FROM current_matches WHERE nullif(rome_code_original,'') IS NULL)
+      ) END AS stats, (SELECT count(*)::int FROM observed WHERE in_lot) AS stored, (SELECT count(*)::int FROM current_matches) AS matched,
+        (SELECT count(air_km)::int FROM observed WHERE in_lot) AS located,
+        (SELECT count(*)::int FROM observed WHERE in_lot AND distance_basis = 'ft') AS source_located,
+        (SELECT array_agg(DISTINCT contract ORDER BY contract) FROM observed WHERE in_lot) AS contracts,
+        (SELECT array_agg(DISTINCT department ORDER BY department) FROM observed WHERE in_lot) AS departments,
+        (SELECT array_agg(DISTINCT sector ORDER BY sector) FROM observed WHERE in_lot AND sector <> '') AS sectors,
         (SELECT status FROM source_runs WHERE source_id = 'france-travail' ORDER BY finished_at DESC LIMIT 1) AS last_status,
         coalesce((SELECT jsonb_agg(to_jsonb(p) - 'sort_distance' ORDER BY sort_distance NULLS LAST, publication_date DESC NULLS LAST, external_id)
                   FROM page_rows p), '[]'::jsonb) AS offers FROM run`;
     if (!batch || Number(batch.stored) !== Number(batch.items_collected)) return error("Le dernier lot complet est temporairement indisponible.", 503);
+    if (stats) return Response.json({ checkedAt: new Date(batch.finished_at).toISOString(),
+      total: Number(batch.matched), territorial: Number(batch.items_collected) === Number(batch.items_published),
+      lastAttemptFailed: batch.last_status !== "completed", ...batch.stats }, { headers });
     if (params.get("lot") && params.get("lot") !== batch.id) return error("Une nouvelle collecte est disponible.", 409);
     return Response.json({ lot: batch.id, checkedAt: new Date(batch.finished_at).toISOString(),
       collected: Number(batch.stored), total: Number(batch.matched), page, pageSize, located: Number(batch.located), sourceLocated: Number(batch.source_located),
