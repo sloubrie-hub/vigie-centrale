@@ -210,7 +210,16 @@ export async function GET(request: Request) {
       facets: { contracts: batch.contracts ?? [], departments: batch.departments ?? [], sectors: batch.sectors ?? [] },
       territorial: Number(batch.items_collected) === Number(batch.items_published),
       lastAttemptFailed: batch.last_status !== "completed", offers: batch.offers }, { headers });
-  } catch {
+  } catch (cause) {
+    // Log only a closed set of codes, never a connection string, query, filter or raw database message.
+    const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+    const diagnostic = code === "42P01" || code === "42703" ? "schema"
+      : code === "28P01" || code === "28000" || code === "42501" ? "database-access"
+      : code === "57014" ? "timeout" : "database-read";
+    console.warn("vigie:employment-read", { diagnostic, view: stats ? "observatory" : "list" });
+    if (process.env.VERCEL_ENV === "preview") {
+      return Response.json({ error: "La lecture des offres est temporairement indisponible.", diagnostic }, { status: 503, headers });
+    }
     return error("La lecture des offres est temporairement indisponible.", 503);
   }
 }
