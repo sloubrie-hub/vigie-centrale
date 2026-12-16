@@ -1,3 +1,4 @@
+import { compareEmploymentSkills } from "../../../lib/employment-skills.ts";
 import { communeReference } from "../../../lib/employment-communes.ts";
 import { neon } from "@neondatabase/serverless";
 import { getRoadArea, type RoadPolygon } from "../../../lib/employment-geography.ts";
@@ -115,13 +116,14 @@ export async function GET(request: Request) {
           AND NOT EXISTS (SELECT FROM unnest(${normalizedTerms(f.place)}::text[]) word WHERE strpos(
             translate(replace(lower(normalize(concat_ws(' ', location_label_original, postal_code), NFD)), 'œ', 'oe'), ${accents}, ''), word) = 0)
           AND (${f.department} = '' OR department = ${f.department})
-          AND (${f.contract} = '' OR contract = ${f.contract} OR (${f.contract} = 'alternance' AND alternance))
-          AND (${f.hours} = '' OR hours = ${f.hours}) AND (${f.experience} = '' OR experience = ${f.experience})
+          AND (cardinality(${f.contracts}::text[]) = 0 OR contract = ANY(${f.contracts}::text[]) OR ('alternance' = ANY(${f.contracts}::text[]) AND alternance))
+          AND (${f.rome} = '' OR rome_code_original = ${f.rome})
+          AND (${f.hours} = '' OR hours = ${f.hours}) AND (cardinality(${f.experiences}::text[]) = 0 OR experience = ANY(${f.experiences}::text[]))
           AND (${f.sector} = '' OR sector = ${f.sector} OR (${f.sector} = 'unknown' AND sector = ''))
 
           AND (${f.salary} = '' OR (${f.salary} = 'shown' AND salary_shown) OR (${f.salary} = 'unknown' AND NOT salary_shown)
             OR (salary_shown AND salary_period = ${f.salary}))
-          AND (${minimum}::numeric IS NULL OR replace(regexp_replace(amounts[1] || coalesce(amounts[2], ''), '[[:space:]\u202f\u00a0]', '', 'g'), ',', '.')::numeric >= ${minimum}::numeric)
+          AND (${minimum}::numeric IS NULL OR (salary_original !~* '(^|[^[:alpha:]])net([^[:alpha:]]|$)' AND replace(regexp_replace(amounts[1] || coalesce(amounts[2], ''), '[[:space:]\u202f\u00a0]', '', 'g'), ',', '.')::numeric >= ${minimum}::numeric))
           AND (${f.zone} <> 'unknown' OR air_km IS NULL) AND (${airLimit}::float8 IS NULL OR air_km <= ${airLimit}::float8)
           AND (NOT ${byRoad}::boolean OR (air_km IS NOT NULL AND (${f.zone} <> 'outside30') = EXISTS (
             SELECT FROM road_area r WHERE r.boundary @> point(longitude, latitude)
@@ -175,7 +177,9 @@ export async function GET(request: Request) {
           replace(regexp_replace(amounts[1] || coalesce(amounts[2], ''), '[[:space:]  ]', '', 'g'), ',', '.')::numeric AS amount
         FROM current_matches WHERE ${stats} AND salary_period IS NOT NULL AND amounts IS NOT NULL AND salary_original !~* '(^|[^[:alpha:]])net([^[:alpha:]]|$)'
       ), salaries AS (
-        SELECT unit, count(*)::int AS count, percentile_cont(0.5) WITHIN GROUP (ORDER BY amount)::float8 AS median
+        SELECT unit, count(*)::int AS count, percentile_cont(0.5) WITHIN GROUP (ORDER BY amount)::float8 AS median,
+          CASE WHEN count(*) >= 10 THEN percentile_cont(0.25) WITHIN GROUP (ORDER BY amount)::float8 END AS p25,
+          CASE WHEN count(*) >= 10 THEN percentile_cont(0.75) WITHIN GROUP (ORDER BY amount)::float8 END AS p75
         FROM salary_samples WHERE amount > 0 GROUP BY unit
       ), page_rows AS (
         SELECT external_id, source_url, title_original, location_label_original, employer_name_original, contract_type_original,
@@ -190,10 +194,23 @@ export async function GET(request: Request) {
         'checkedDays', (SELECT checked_days FROM coverage),
         'monthly', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY month) FROM calendar t), '[]'::jsonb),
         'salaries', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY unit) FROM salaries t), '[]'::jsonb),
+        'contractBreakdown', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC, label) FROM (SELECT contract AS label, count(*)::int AS count FROM current_matches GROUP BY contract) t), '[]'::jsonb),
+        'comparableSalaries', coalesce((SELECT sum(count)::int FROM salaries), 0),
         'unknownRole', (SELECT count(*)::int FROM current_matches WHERE nullif(rome_code_original,'') IS NULL)
-      ) END AS stats, (SELECT count(*)::int FROM observed WHERE in_lot) AS stored, (SELECT count(*)::int FROM current_matches) AS matched,
+      ) END AS stats,
+        CASE WHEN ${stats && !!f.rome} THEN coalesce((
+          SELECT jsonb_agg(jsonb_build_object('id', m.external_id, 'competences', s.raw_payload->'competences',
+            'softSkills', s.raw_payload->'qualitesProfessionnelles') ORDER BY m.external_id)
+          FROM current_matches m JOIN job_offer_sources s ON s.source_id = 'france-travail' AND s.external_id = m.external_id
+          WHERE jsonb_typeof(s.raw_payload->'competences') = 'array'
+             OR jsonb_typeof(s.raw_payload->'qualitesProfessionnelles') = 'array'
+        ), '[]'::jsonb) END AS competency_rows,
+        (SELECT count(*)::int FROM observed WHERE in_lot) AS stored, (SELECT count(*)::int FROM current_matches) AS matched,
         (SELECT count(air_km)::int FROM observed WHERE in_lot) AS located,
         (SELECT count(*)::int FROM observed WHERE in_lot AND distance_basis = 'ft') AS source_located,
+        coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY label, code) FROM
+          (SELECT rome_code_original AS code, coalesce(max(nullif(rome_title_original,'')), rome_code_original) AS label
+           FROM observed WHERE in_lot AND rome_code_original ~ '^[A-Z][0-9]{4}$' GROUP BY rome_code_original) t), '[]'::jsonb) AS roles,
         (SELECT array_agg(DISTINCT contract ORDER BY contract) FROM observed WHERE in_lot) AS contracts,
         (SELECT array_agg(DISTINCT department ORDER BY department) FROM observed WHERE in_lot) AS departments,
         (SELECT array_agg(DISTINCT sector ORDER BY sector) FROM observed WHERE in_lot AND sector <> '') AS sectors,
@@ -201,13 +218,25 @@ export async function GET(request: Request) {
         coalesce((SELECT jsonb_agg(to_jsonb(p) - 'sort_distance' ORDER BY sort_distance NULLS LAST, publication_date DESC NULLS LAST, external_id)
                   FROM page_rows p), '[]'::jsonb) AS offers FROM run`;
     if (!batch || Number(batch.stored) !== Number(batch.items_collected)) return error("Le dernier lot complet est temporairement indisponible.", 503);
-    if (stats) return Response.json({ checkedAt: new Date(batch.finished_at).toISOString(),
+    if (params.get("lot") && params.get("lot") !== batch.id) return error("Une nouvelle collecte est disponible.", 409);
+    if (stats) {
+      let skills = null;
+      let skillsReadFailed = false;
+      if (f.rome) {
+        try {
+          skills = compareEmploymentSkills(f.rome, batch.competency_rows ?? [], Number(batch.matched));
+        } catch {
+          skillsReadFailed = true;
+          console.warn("vigie:employment-rome-reference-unavailable");
+        }
+      }
+      return Response.json({ skills, skillsReadFailed, lot: batch.id, checkedAt: new Date(batch.finished_at).toISOString(),
       total: Number(batch.matched), territorial: Number(batch.items_collected) === Number(batch.items_published),
       lastAttemptFailed: batch.last_status !== "completed", ...batch.stats }, { headers });
-    if (params.get("lot") && params.get("lot") !== batch.id) return error("Une nouvelle collecte est disponible.", 409);
+    }
     return Response.json({ lot: batch.id, checkedAt: new Date(batch.finished_at).toISOString(),
       collected: Number(batch.stored), total: Number(batch.matched), page, pageSize, located: Number(batch.located), sourceLocated: Number(batch.source_located),
-      facets: { contracts: batch.contracts ?? [], departments: batch.departments ?? [], sectors: batch.sectors ?? [] },
+      facets: { roles: batch.roles ?? [], contracts: batch.contracts ?? [], departments: batch.departments ?? [], sectors: batch.sectors ?? [] },
       territorial: Number(batch.items_collected) === Number(batch.items_published),
       lastAttemptFailed: batch.last_status !== "completed", offers: batch.offers }, { headers });
   } catch (cause) {

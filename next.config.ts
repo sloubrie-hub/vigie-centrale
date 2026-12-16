@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  outputFileTracingIncludes: { "/api/emploi": ["./lib/data/rome-skills.json.gz"] },
 };
 
 export default nextConfig;

@@ -4,7 +4,7 @@ import { emptySearch, normalizedTerms, parseEmploymentSearch } from "../lib/empl
 import { roadPolygons } from "../lib/employment-geography.ts";
 
 test("la recherche Emploi s’ouvre sans aucun critère", () => {
-  assert.deepEqual(parseEmploymentSearch(new URLSearchParams()), emptySearch);
+  assert.deepEqual(parseEmploymentSearch(new URLSearchParams()), { ...emptySearch, contracts: [], experiences: [] });
   assert.deepEqual(normalizedTerms(" La Réole – Main-d’œuvre "), ["la", "reole", "main", "d", "oeuvre"]);
 });
 test("les distances routières et aériennes sont distinctes et un seuil de salaire exige une unité", () => {
@@ -33,4 +33,14 @@ test("la localisation par commune distingue code INSEE, homonymes et codes posta
   assert.equal(aliases["cp:47180"], null);
   assert.equal(points["47157"].name, "Marmande");
   assert.deepEqual(points["47157"].post, ["47200"]);
+});
+
+test("filtre Rome exact et sélections multiples, avec compatibilité historique", () => {
+  const criteria = parseEmploymentSearch(new URLSearchParams("rome=K1801&contracts=CDI,CDD,CDI&experiences=D,unknown"));
+  assert.equal(criteria.rome, "K1801");
+  assert.deepEqual(criteria.contracts, ["CDI","CDD"]);
+  assert.deepEqual(criteria.experiences, ["D","unknown"]);
+  assert.deepEqual(parseEmploymentSearch(new URLSearchParams("contract=CDI")).contracts, ["CDI"]);
+  assert.equal(parseEmploymentSearch(new URLSearchParams("rome=K18")), null);
+  assert.equal(parseEmploymentSearch(new URLSearchParams("experiences=E,Z")), null);
 });

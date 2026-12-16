@@ -15,7 +15,7 @@ type Offer = {
 type EmploymentPage = {
   lot: string; checkedAt: string; collected: number; total: number; located: number; sourceLocated: number; page: number; pageSize: number;
   territorial: boolean; lastAttemptFailed: boolean; offers: Offer[];
-  facets: { contracts: string[]; departments: string[]; sectors: string[] };
+  facets: { contracts: string[]; departments: string[]; sectors: string[]; roles?: { code: string; label: string }[] };
 };
 const number = new Intl.NumberFormat("fr-FR");
 const day = new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeZone: "Europe/Paris" });
@@ -83,6 +83,14 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
     return <label className={styles.field}>{label}<select value={filters[key]} onChange={event => update(key, event.target.value)}>
       {choice("", all)}{options}</select></label>;
   }
+  function multi(key: "contracts" | "experiences", label: string, values: { value: string; label: string }[]) {
+    const current = filters[key].split(",").filter(Boolean);
+    return <details className={styles.advanced}><summary>{label}{current.length ? ` (${current.length})` : " · Tous"}</summary>
+      <fieldset><legend>{label}</legend>{values.map(option => <label key={option.value} style={{display:"block"}}>
+        <input type="checkbox" checked={current.includes(option.value)} onChange={event => update(key,
+          (event.target.checked ? [...current, option.value] : current.filter(value => value !== option.value)).join(","))} /> {option.label}
+      </label>)}</fieldset></details>;
+  }
   const pages = result ? Math.max(1, Math.ceil(result.total / result.pageSize)) : 1;
   function go(next: number) {
     if (result) setNavigation({ criteria, page: next, lot: result.lot, refresh });
@@ -108,14 +116,15 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
           <optgroup label="En voiture · zone estimée par l’IGN">{roadRadii.map(n => choice(`road${n}`, `Jusqu’à ${n} km en voiture`))}{choice("outside30", "Au-delà de 30 km en voiture")}</optgroup>
           <optgroup label="À vol d’oiseau">{roadRadii.map(n => choice(`air${n}`, `Jusqu’à ${n} km à vol d’oiseau`))}</optgroup>
           {choice("unknown", "Distance inconnue")}</>)}
-        {select("contract", "Type de contrat", "Tous les contrats", <>{(facets?.contracts ?? ["CDD", "CDI", "MIS"]).map(c => choice(c, contractLabels[c] ?? c))}{choice("alternance", "Alternance")}</>)}
+        {multi("contracts", "Types de contrat", [...new Set([...(facets?.contracts ?? ["CDD", "CDI", "MIS"]), "alternance"])].map(value => ({ value, label: value === "alternance" ? "Alternance" : contractLabels[value] ?? value })))}
+        {select("rome", "Métier ROME exact", "Tous les métiers", (facets?.roles ?? []).map(role => choice(role.code, `${role.label} (${role.code})`)))}
         {select("days", "Date de publication", "Toutes les dates", <>{choice("1", "Dernières 24 heures")}{[3,7,14,30].map(n => choice(String(n), `${n} derniers jours`))}</>)}
       </div>
       <details className={styles.advanced}><summary>Plus de critères</summary><div className={styles.grid}>
         {select("department", "Département", "Tous les départements", (facets?.departments ?? ["33", "47"]).map(d => choice(d, departmentLabels[d] ?? d)))}
         {select("sector", "Secteur d’activité", "Tous les secteurs", <>{(facets?.sectors ?? []).map(s => choice(s, s))}{choice("unknown", "Non renseigné")}</>)}
         {select("hours", "Temps de travail", "Tous les horaires", <>{choice("full", "Temps plein")}{choice("part", "Temps partiel")}{choice("unknown", "Non renseigné")}</>)}
-        {select("experience", "Expérience", "Tous les niveaux", <>{choice("D", "Débutant accepté")}{choice("S", "Expérience souhaitée")}{choice("E", "Expérience exigée")}{choice("unknown", "Non renseignée")}</>)}
+        {multi("experiences", "Expérience", [{value:"D",label:"Débutant accepté"},{value:"S",label:"Expérience souhaitée"},{value:"E",label:"Expérience exigée"},{value:"unknown",label:"Non renseignée"}])}
         {select("salary", "Rémunération", "Toutes les rémunérations", <>{choice("shown", "Montant indiqué")}{choice("hour", "Salaire horaire")}{choice("month", "Salaire mensuel")}{choice("year", "Salaire annuel")}{choice("unknown", "Sans montant indiqué")}</>)}
         {salaryUnits.includes(filters.salary) && <label className={styles.field}>Minimum annoncé (€ / {units[filters.salary]})<input type="number" min="0" max="999999999" step="0.01" value={filters.minimum} placeholder="Sans minimum" onChange={e => { if (!e.target.value || e.target.validity.valid) update("minimum", e.target.value); }} /><small>Seuil appliqué au bas de la fourchette, dans l’unité choisie.</small></label>}
       </div></details>
@@ -125,7 +134,7 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
         {data && <p>{number.format(data.sourceLocated)} offres avec un point France Travail · {number.format(data.located - data.sourceLocated)} situées par la mairie · {number.format(data.collected - data.located)} sans localisation suffisante.</p>}
       </details>
     </section>
-    <EmploymentObservatory criteria={criteria} refresh={refresh} />
+    {result && <EmploymentObservatory criteria={criteria} refresh={refresh} lot={result.lot} onRole={code => update("rome", code)} />}
     <section id="emploi-resultats" className={styles.results} aria-label="Résultats de recherche">
       <div className={styles.resultBar}><div aria-live="polite">{result ? <><strong>{number.format(result.total)} {result.total === 1 ? "offre" : "offres"}</strong>{(criteria && result.total !== result.collected) ? ` sur ${number.format(result.collected)}` : ""}</> : loading ? "Recherche en cours…" : ""}</div>
         {select("sort", "Trier par", "Plus récentes", choice("near", "Plus proches à vol d’oiseau"))}</div>
