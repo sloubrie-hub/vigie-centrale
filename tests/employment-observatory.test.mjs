@@ -53,6 +53,20 @@ test("observatoire : requête réelle PostgreSQL, filtres, mois non couverts et 
     const recent = await read("");
     assert.equal(recent.total, 5);
     assert.equal(recent.offers.length, 5);
+    await db.exec(`UPDATE job_offer_sources SET raw_payload = CASE job_offer_id
+      WHEN 1 THEN '{"typeContrat":"CDI","experienceExige":"D"}'::jsonb
+      WHEN 2 THEN '{"typeContrat":"CDD","experienceExige":"E"}'::jsonb ELSE raw_payload END`);
+    const exact = "rome=K1801&contracts=CDI,CDD&experiences=D,E&lot=lot";
+    const list = await read(exact);
+    const statistics = await read(exact + "&view=stats");
+    assert.equal(list.total, 2);
+    assert.equal(statistics.total, list.total);
+    assert.equal(statistics.lot, list.lot);
+    assert.deepEqual(statistics.contractBreakdown, [{label:"CDD",count:1},{label:"CDI",count:1}]);
+    assert.deepEqual(list.facets.roles.map(r => r.code), ["K1801","A1401"]);
+    assert.equal((await read(exact + "&view=stats&salary=month&minimum=2500")).total, 1);
+    assert.equal((await read("view=stats&salary=hour&minimum=12")).total, 1);
+    assert.equal((await GET(new Request("http://localhost/api/emploi?lot=old&view=stats"))).status, 409);
     const all = await read("view=stats&months=3");
     assert.equal(all.total, 5);
     assert.equal(all.unknownRole, 1);
