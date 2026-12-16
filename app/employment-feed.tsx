@@ -44,9 +44,9 @@ function RolePicker({roles,value,onChange}:{roles:{code:string;label:string}[];v
     onChange(code); setSearch("");
     if (panel.current) { panel.current.open=false; panel.current.querySelector("summary")?.focus(); }
   }
-  return <details className={styles.multi} ref={panel} onToggle={event=>{if(event.currentTarget.open)inputRef.current?.focus();}}
+  return <div className={styles.field}><span id="emploi-rome-label">Métier</span><details className={styles.multi} ref={panel} onToggle={event=>{if(event.currentTarget.open)inputRef.current?.focus();}}
     onKeyDown={event=>{if(event.key==="Escape" && panel.current?.open){panel.current.open=false;panel.current.querySelector("summary")?.focus();}}}>
-    <summary>Métier <span title={name || "Tous les métiers"}>{name || "Tous"}</span></summary>
+    <summary aria-labelledby="emploi-rome-label emploi-rome-value"><span id="emploi-rome-value" title={name || "Tous les métiers"}>{name || "Tous les métiers"}</span></summary>
     <div className={styles.dropBody}><input ref={inputRef} className={styles.roleSearch} type="search" value={query} aria-label="Rechercher un métier ROME"
       placeholder="Intitulé ou code ROME" onChange={event=>setSearch(event.target.value)} />
       <button type="button" onClick={()=>choose("")} aria-pressed={!value}>Tous les métiers</button>
@@ -54,7 +54,7 @@ function RolePicker({roles,value,onChange}:{roles:{code:string;label:string}[];v
       {!matches.length && <small>{roles.length ? "Aucun métier ne correspond." : "Les métiers sont disponibles après le chargement des annonces."}</small>}
       {matches.length>14 && <small>{number.format(matches.length)} métiers. Saisis quelques lettres pour affiner.</small>}
     </div>
-  </details>;
+  </details></div>;
 }
 
 export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }: {
@@ -113,11 +113,11 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
   }
   function multi(key: "contracts" | "experiences", label: string, values: { value: string; label: string }[]) {
     const current = filters[key].split(",").filter(Boolean);
-    return <details className={styles.multi}><summary>{label}<span>{current.length ? `${current.length} sélectionné${current.length > 1 ? "s" : ""}` : "Tous"}</span></summary>
+    return <div className={styles.field}><span id={`emploi-${key}-label`}>{label}</span><details className={styles.multi}><summary aria-labelledby={`emploi-${key}-label emploi-${key}-value`}><span id={`emploi-${key}-value`}>{current.length ? `${current.length} sélectionné${current.length > 1 ? "s" : ""}` : (key === "contracts" ? "Tous les contrats" : "Toutes les expériences")}</span></summary>
       <fieldset><legend className={styles.srOnly}>{label}</legend>{values.map(option => <label key={option.value}>
         <input type="checkbox" checked={current.includes(option.value)} onChange={event => update(key,
           (event.target.checked ? [...current, option.value] : current.filter(value => value !== option.value)).join(","))} /> {option.label}
-      </label>)}</fieldset></details>;
+      </label>)}</fieldset></details></div>;
   }
   const pages = result ? Math.max(1, Math.ceil(result.total / result.pageSize)) : 1;
   function go(next: number) {
