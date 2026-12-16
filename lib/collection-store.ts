@@ -64,9 +64,10 @@ export async function finishCollectionRun(input: {
 export async function archiveItems(items: WatchItem[]) {
   const sql = requireDatabase();
   return archiveItemsWithStore(items, async (rows) => {
-    // Distinct France Travail identifiers may share a partner URL.
-    const jobs = rows.filter(row => row.theme === "Emploi" && row.source_id.startsWith("ft-"));
-    const otherRows = rows.filter(row => row.theme !== "Emploi" || !row.source_id.startsWith("ft-"));
+    // Distinct source identifiers may share a partner URL. Keep each provenance.
+    const isJob = (row: typeof rows[number]) => row.theme === "Emploi" && (row.source_id.startsWith("ft-") || row.source_id.startsWith("emploi-rss-"));
+    const jobs = rows.filter(isJob);
+    const otherRows = rows.filter(row => !isJob(row));
     const writes = [];
     for (let start = 0; start < jobs.length; start += 250) {
       writes.push(sql`INSERT INTO watch_archive

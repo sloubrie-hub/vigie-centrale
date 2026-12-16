@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { emptySearch, normalizedTerms, roadRadii, salaryUnits, type EmploymentFilters } from "../lib/employment-search";
+import EmploymentPublicFeeds from "./employment-public-feeds";
 import EmploymentDistance from "./employment-distance";
 import EmploymentObservatory from "./employment-observatory";
 import styles from "./employment-filters.module.css";
@@ -149,11 +150,11 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
     <section className={styles.masthead}>
       <div><p className={styles.eyebrow}>Vigie Centrale <span aria-hidden="true">/</span> Emploi</p><h1>Le marché local de l’emploi</h1>
       <p>Lot-et-Garonne et environs de Saint-Sauveur-de-Meilhan côté Gironde, selon la couverture de collecte France Travail.</p>
-      <div className={styles.actions}><a className={styles.primary} href="#emploi-recherche">Explorer les offres</a><a className={styles.heroLink} href="#emploi-observatoire" onClick={()=>setView("compare")}>Comparer deux scénarios <span aria-hidden="true">↗</span></a></div></div>
+      <div className={styles.actions}><a className={styles.primary} href="#emploi-recherche">Explorer les offres</a><a className={styles.heroLink} href="#emploi-observatoire" onClick={()=>setView("compare")}>Comparer deux scénarios <span aria-hidden="true">↗</span></a><a className={styles.heroLink} href="#emploi-autres-sources">Autres sources ↓</a></div></div>
       {data && <div className={styles.heroKpi}><span>Dernier lot France Travail</span><strong>{number.format(data.collected)}</strong><small>annonces distinctes</small></div>}
     </section>
     <section className={styles.panel+" "+styles.searchPanel} aria-labelledby="emploi-recherche">
-      <div className={styles.heading}><div><p className={styles.eyebrow}>Sélection</p><h2 id="emploi-recherche">Affiner les offres</h2></div><div className={styles.actions}><a href="#emploi-resultats" className={styles.secondary}>{result ? `Voir ${number.format(result.total)} offres` : "Voir les offres"} ↓</a><button className={styles.reset} onClick={reset} disabled={!criteria}>Réinitialiser</button></div></div>
+      <div className={styles.heading}><div><p className={styles.eyebrow}>Sélection</p><h2 id="emploi-recherche">Affiner les offres France Travail</h2></div><div className={styles.actions}><a href="#emploi-resultats" className={styles.secondary}>{result ? `Voir ${number.format(result.total)} offres` : "Voir les offres"} ↓</a><button className={styles.reset} onClick={reset} disabled={!criteria}>Réinitialiser</button></div></div>
       <div className={styles.filters}>
         <label className={styles.field}>Commune ou code postal<input type="search" value={filters.place} onChange={event => update("place", event.target.value)} placeholder="Ex. Marmande, 47200" /></label>
         {select("zone", "Distance", "Toutes les distances", <>
@@ -207,5 +208,6 @@ export default function EmploymentFeed({ query, clearQuery, saved, toggleSave }:
           </article>;
         })}</div>{pager}</>}
     </section>
+    <EmploymentPublicFeeds query={query} />
   </div>;
 }
