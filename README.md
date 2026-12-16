@@ -43,3 +43,9 @@ Cette migration est l’unique source de vérité du schéma. Les collectes n’
 ## Déploiement
 
 Le projet est conçu pour être importé directement dans Vercel comme application Next.js.
+
+### Emploi : sources complémentaires
+
+Le cron existant collecte les RSS de **Choisir le service public** et **Emploi-Territorial** pour le 33 et le 47, avec quatre états indépendants. Les liens, dates, références et libellés de provenance sont archivés dans `watch_archive` sur des identifiants distincts par source et département. Pas de nouvelle migration ni de nouveau secret. La consultation du panneau « Autres sources » lit les flux (cache de 30 minutes), sans écrire en base ; elle peut fonctionner avant la première collecte planifiée ou pendant une panne de la base. Les erreurs ne sont pas représentées comme une absence d’offres.
+
+L’affichage regroupe les références réglementaires identiques entre portails, sans rapprochement approximatif et sans fusion présumée avec France Travail. Par défaut : 47 et communes girondines identifiées à 30 km à vol d’oiseau de la mairie de Saint-Sauveur-de-Meilhan. Le 33 entier et les lieux non localisés restent visibles via le filtre. Les flux sont bornés et ne représentent pas tout le stock actif. Ils restent hors des statistiques, de l’historique comparable et des filtres salariaux/ROME France Travail. Ne pas traiter une disparition du RSS comme une clôture d’offre.

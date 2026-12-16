@@ -11,6 +11,7 @@ import {
   persistFranceTravailOffers,
 } from "@/lib/france-travail-job-offer";
 import { upsertJobOfferFromSource } from "@/lib/job-offer-store";
+import { fetchPublicFeed, publicFeeds, toArchiveItems } from "@/lib/public-employment-feeds";
 import { parseRssFeed } from "@/lib/xml-feeds";
 import { createYoutubeTasks, youtubeChannels } from "@/lib/youtube-collection";
 import type { SourceDefinition, WatchItem, WatchTheme } from "@/lib/watch-types";
@@ -111,6 +112,7 @@ export const sourceDefinitions: SourceDefinition[] = [
   { id: "rss-microsoft", name: "Microsoft Blog", theme: "Tech & gadgets", connectorType: "rss", active: true },
   ...youtubeChannels.map((channel) => ({ id: channel.id, name: `YouTube — ${channel.creator}`, theme: channel.theme, connectorType: "youtube" as const, active: true })),
   { id: "france-travail", name: "France Travail", theme: "Emploi", connectorType: "france_travail", active: true },
+  ...publicFeeds.map(feed => feed.definition),
   { id: "legifrance-piste", name: "Légifrance PISTE", theme: "CIP & réglementation", connectorType: "api", active: false },
   ...aiSourceDefinitions(),
 ];
@@ -126,6 +128,13 @@ function createTasks(): CollectorTask[] {
     { source: get("rss-microsoft"), run: async () => publishAll(parseRssFeed((await requestText("https://blogs.microsoft.com/feed/", { label: "RSS Microsoft", headers: { "User-Agent": "Vigie-Centrale/1.0" } })).text, "Microsoft — blog officiel", "Tech & gadgets", ["Microsoft", "Produit"], 4)) },
     ...createYoutubeTasks(get),
     { source: get("france-travail"), run: franceTravail, timeoutMs: FRANCE_TRAVAIL_TIMEOUT_MS },
+    ...publicFeeds.map(feed => ({
+      source: get(feed.definition.id),
+      run: async () => {
+        const result = await fetchPublicFeed(feed);
+        return { items: toArchiveItems(result.offers), itemsCollected: result.received };
+      },
+    })),
     ...aiSources.map((source) => ({
       source: get(source.id),
       run: async () => publishAll(collectAiSource(source, (await requestText(source.endpoint, { label: source.name, headers: { "User-Agent": "Vigie-Centrale/1.0" } })).text)),
