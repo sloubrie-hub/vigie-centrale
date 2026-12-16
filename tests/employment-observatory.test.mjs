@@ -54,7 +54,7 @@ test("observatoire : requête réelle PostgreSQL, filtres, mois non couverts et 
     assert.equal(recent.total, 5);
     assert.equal(recent.offers.length, 5);
     await db.exec(`UPDATE job_offer_sources SET raw_payload = CASE job_offer_id
-      WHEN 1 THEN '{"typeContrat":"CDI","experienceExige":"D"}'::jsonb
+      WHEN 1 THEN '{"typeContrat":"CDI","experienceExige":"D","competences":[{"libelle":"Contrats de travail","exigence":"E"}],"qualitesProfessionnelles":[{"libelle":"Avoir le sens du service"}]}'::jsonb
       WHEN 2 THEN '{"typeContrat":"CDD","experienceExige":"E"}'::jsonb ELSE raw_payload END`);
     const exact = "rome=K1801&contracts=CDI,CDD&experiences=D,E&lot=lot";
     const list = await read(exact);
@@ -62,6 +62,9 @@ test("observatoire : requête réelle PostgreSQL, filtres, mois non couverts et 
     assert.equal(list.total, 2);
     assert.equal(statistics.total, list.total);
     assert.equal(statistics.lot, list.lot);
+    assert.deepEqual([statistics.skills.code, statistics.skills.covered, statistics.skills.total], ["K1801", 1, 2]);
+    assert.equal(statistics.skills.categories[1].reference.find(x => x.label === "Contrats de travail").required, 1);
+    assert.equal(statistics.skills.categories[2].reference.find(x => x.label === "Avoir le sens du service").offers, 1);
     assert.deepEqual(statistics.contractBreakdown, [{label:"CDD",count:1},{label:"CDI",count:1}]);
     assert.deepEqual(list.facets.roles.map(r => r.code), ["K1801","A1401"]);
     assert.equal((await read(exact + "&view=stats&salary=month&minimum=2500")).total, 1);
@@ -70,8 +73,10 @@ test("observatoire : requête réelle PostgreSQL, filtres, mois non couverts et 
     const all = await read("view=stats&months=3");
     assert.equal(all.total, 5);
     assert.equal(all.unknownRole, 1);
+    assert.equal(all.skills, null);
     assert.equal(all.top.length, 2);
-    assert.deepEqual(all.salaries, [{ unit: "hour", count: 1, median: 12.5 }, { unit: "month", count: 2, median: 2300 }]);
+    assert.equal(all.comparableSalaries, 3);
+    assert.deepEqual(all.salaries, [{ unit: "hour", count: 1, median: 12.5, p25: null, p75: null }, { unit: "month", count: 2, median: 2300, p25: null, p75: null }]);
     assert.deepEqual(all.monthly.map(x => x.count), [null, null, 7]);
     assert.deepEqual(all.rises, []);
     const cip = await read("view=stats&months=3&q=conseiller+insertion&department=47");

@@ -1,17 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import EmploymentSkillComparison from "./employment-skills";
+import type { EmploymentSkills } from "../lib/employment-skills.ts";
 import styles from "./employment-filters.module.css";
 
 type Role = { code: string; label: string };
 type Movement = Role & { recent: number; previous: number };
 type Statistics = {
+  skills?: EmploymentSkills | null; skillsReadFailed?: boolean;
   lot: string; contractBreakdown: { label:string; count:number }[];
-  checkedAt: string; total: number; unknownRole: number; checkedDays: number;
+  checkedAt: string; total: number; comparableSalaries?: number; unknownRole: number; checkedDays: number;
   territorial: boolean; lastAttemptFailed: boolean;
   top: Array<Role & { count: number }>; rises: Movement[]; falls: Movement[];
   monthly: Array<{ month: string; count: number | null; checked_days: number }>;
-  salaries: Array<{ unit: "year" | "month" | "hour"; count: number; median: number }>;
+  salaries: Array<{ unit: "year" | "month" | "hour"; count: number; median: number; p25?: number | null; p75?: number | null }>;
 };
 const number = new Intl.NumberFormat("fr-FR");
 const signed = new Intl.NumberFormat("fr-FR", { signDisplay: "always" });
@@ -78,8 +81,10 @@ export default function EmploymentObservatory({ criteria, refresh, lot, onRole }
         <section><h3>Salaires annoncés</h3>
           {data.salaries.length ? <ul>{data.salaries.map(row => <li key={row.unit}>
             <strong>{euros.format(row.median)} / {periods[row.unit]}</strong> · {number.format(row.count)} annonces comparables
+            {row.p25 != null && row.p75 != null && <small> · moitié centrale : {euros.format(row.p25)} à {euros.format(row.p75)}</small>}
           </li>)}</ul> : <p>Aucun montant exploitable pour ces filtres.</p>}
-          <p>Médiane du bas des fourchettes en euros, par unité. Les montants nets et les unités indéterminées sont exclus. Pas de conversion entre unités.</p>
+          {typeof data.comparableSalaries === "number" && <p>{number.format(data.comparableSalaries)} offres avec un montant comparable sur {number.format(data.total)} dans cette sélection.</p>}
+          <p>Médiane du bas des fourchettes en euros, par unité. Les montants nets et les unités indéterminées sont exclus. Pas de conversion entre unités. La moitié centrale n’est affichée qu’à partir de 10 annonces comparables dans une unité.</p>
         </section>
       </div>
       <div className={styles.grid}><section><h3>Contrats des annonces</h3>
@@ -101,6 +106,10 @@ export default function EmploymentObservatory({ criteria, refresh, lot, onRole }
         {data.checkedDays < 56 ? <p>Comparaison masquée : {data.checkedDays} jours de collecte comparable sur 56.</p>
           : <div className={styles.grid}><Changes title="Hausses" rows={data.rises} /><Changes title="Baisses" rows={data.falls} /></div>}
       </section>
+      {data.skills ? <EmploymentSkillComparison data={data.skills} /> : <p>
+        {data.skillsReadFailed ? "Référentiel de compétences temporairement indisponible."
+          : filters.get("rome") ? "Cette fiche n’a pas été trouvée dans le millésime ROME disponible."
+            : "Sélectionne un métier ROME pour comparer sa fiche aux compétences indiquées dans les annonces filtrées."}</p>}
       <p><strong>Saisonnalité :</strong> une seule hausse ne suffit pas. L’observatoire n’infère pas de saison de recrutement sans historique comparable sur plusieurs années.</p>
     </>}
   </section>;
@@ -111,6 +120,8 @@ function Compare({ criteria, baseline }: { criteria:string; baseline:Statistics 
   const params = new URLSearchParams(criteria);
   const road = /^road(10|20|30|50)$/.exec(params.get("zone") ?? "");
   const unit = params.get("salary");
+  const salaryStep = unit === "year" ? 1000 : unit === "hour" ? 1 : 100;
+  const sliderCeiling = unit === "year" ? 120000 : unit === "hour" ? 75 : 6500;
   const [dimension, setDimension] = useState<"salary"|"distance">("salary");
   const [amount, setAmount] = useState(params.get("minimum") || "2500");
   const [distance, setDistance] = useState(road?.[1] || "30");
@@ -148,7 +159,11 @@ function Compare({ criteria, baseline }: { criteria:string; baseline:Statistics 
       <label className={styles.field}>Critère de B<select value={dimension} onChange={event => { clear(); setDimension(event.target.value === "distance" ? "distance" : "salary"); }}>
         <option value="salary">Minimum de salaire</option><option value="distance">Périmètre en voiture</option>
       </select></label>
-      {dimension === "salary" ? <label className={styles.field}>Minimum annoncé de B {unit === "month" ? "(€ / mois)" : unit === "year" ? "(€ / an)" : unit === "hour" ? "(€ / heure)" : "(choisis d’abord une unité en A)"}<input type="number" min="0" max="999999999" step=".01" value={amount} onChange={event => { clear(); setAmount(event.target.value); }} /></label>
+      {dimension === "salary" ? <label className={styles.field}>Minimum annoncé de B {unit === "month" ? "(€ / mois)" : unit === "year" ? "(€ / an)" : unit === "hour" ? "(€ / heure)" : "(choisis d’abord une unité en A)"}<input type="number" min="0" max="999999999" step=".01" value={amount} onChange={event => { clear(); setAmount(event.target.value); }} />
+          {(unit === "month" || unit === "year" || unit === "hour") && <input type="range" min="0"
+            aria-label="Glissière du salaire minimum de B" max={Math.max(sliderCeiling, Math.ceil(Number(amount || 0) / salaryStep) * salaryStep || 0)}
+            value={Number(amount || 0)} step={salaryStep} onChange={event => { clear(); setAmount(event.target.value); }} />}
+        </label>
         : <label className={styles.field}>Distance routière de B<select value={distance} onChange={event => { clear(); setDistance(event.target.value); }}>
           {[10,20,30,50].map(n => <option value={n} key={n}>{n} km</option>)}</select></label>}
     </div>
